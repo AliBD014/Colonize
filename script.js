@@ -1368,12 +1368,21 @@ const ViewportScaler = (() => {
 })();
 
 const OnlineNet = (() => {
-  let mode = "offline"; // "offline" | "host" | "guest"
+  let mode = "offline";
   let peer = null;
   let hostConn = null;
-  const guestConns = new Map(); // seatId -> DataConnection
+  const guestConns = new Map();
   let mySeat = 1;
   let roomCode = "";
+
+  const PEER_CONFIG = {
+    config: {
+      iceServers: new Array(
+        { urls: "stun:stun.l." + "google.com:19302" },
+        { urls: "stun:stun1.l." + "google.com:19302" }
+      )
+    }
+  };
 
   const roomPill = document.getElementById("room-pill");
   const tabOffline = document.getElementById("tab-offline");
@@ -1400,23 +1409,27 @@ const OnlineNet = (() => {
 
   function initHostPeer() {
     if (typeof Peer === "undefined") {
-      codeDisplay.textContent = "PeerJS Offline";
+      codeDisplay.textContent = "Loading network...";
+      setTimeout(initHostPeer, 400);
       return;
     }
     const randNum = Math.floor(1000 + Math.random() * 9000);
     roomCode = `COL-${randNum}`;
     codeDisplay.textContent = "Connecting...";
 
-    peer = new Peer(roomCode);
+    peer = new Peer(roomCode, PEER_CONFIG);
     peer.on("open", (id) => {
       codeDisplay.textContent = id;
-      roomPill.textContent = `ROOM: ${id}`;
+      roomPill.textContent = `ROOM: ${id} (HOST)`;
       roomPill.classList.remove("hidden");
+    });
+
+    peer.on("error", (err) => {
+      codeDisplay.textContent = `Error: ${err.type}`;
     });
 
     peer.on("connection", (conn) => {
       conn.on("open", () => {
-        // Assign next available seat (2, 3, or 4)
         let assignedSeat = null;
         for (let s = 2; s <= 4; s++) {
           if (!guestConns.has(s)) {
@@ -1434,6 +1447,7 @@ const OnlineNet = (() => {
         if (seatSelect) seatSelect.value = "human";
         peersList.textContent = `Connected Guests: ${guestConns.size} (Seats: ${Array.from(guestConns.keys()).join(", ")})`;
         conn.send({ type: "ASSIGN_SEAT", seat: assignedSeat, roomCode });
+        if (state.phase !== "LOBBY") broadcastState();
       });
 
       conn.on("data", (msg) => handleGuestAction(msg));
@@ -1447,18 +1461,32 @@ const OnlineNet = (() => {
   }
 
   function joinRoom() {
-    const inputCode = document.getElementById("join-code-input").value.trim().toUpperCase();
+    const rawCode = document.getElementById("join-code-input").value.trim().toUpperCase();
+    const inputCode = rawCode.startsWith("COL-") ? rawCode : `COL-${rawCode}`;
     const msgEl = document.getElementById("join-status-msg");
-    if (!inputCode || typeof Peer === "undefined") {
-      msgEl.textContent = "Enter a valid Room Code (e.g. COL-4821).";
+
+    if (inputCode.length < 8) {
+      msgEl.textContent = "Enter the 4-digit Room Code (e.g. COL-4821).";
       return;
     }
-    msgEl.textContent = "Connecting to Host...";
-    peer = new Peer();
+    if (typeof Peer === "undefined") {
+      msgEl.textContent = "Network still loading, retrying...";
+      setTimeout(joinRoom, 400);
+      return;
+    }
+
+    msgEl.textContent = `Connecting to ${inputCode}...`;
+    if (peer) peer.destroy();
+    peer = new Peer(PEER_CONFIG);
+
+    peer.on("error", (err) => {
+      msgEl.textContent = `Connection failed (${err.type}). Check code and keep Host tab open.`;
+    });
+
     peer.on("open", () => {
-      hostConn = peer.connect(inputCode);
+      hostConn = peer.connect(inputCode, { reliable: true });
       hostConn.on("open", () => {
-        msgEl.textContent = "Connected! Waiting for Host to start match...";
+        msgEl.textContent = "Connected! Waiting for Host seat assignment...";
       });
       hostConn.on("data", (data) => {
         if (data.type === "ROOM_FULL") {
@@ -1468,14 +1496,13 @@ const OnlineNet = (() => {
           roomCode = data.roomCode;
           roomPill.textContent = `ROOM: ${roomCode} (P${mySeat})`;
           roomPill.classList.remove("hidden");
-          msgEl.textContent = `Joined as Player ${mySeat}! Waiting for Host to start...`;
+          msgEl.textContent = `Joined as Player ${mySeat}! Waiting for Host to click Start Match...`;
         } else if (data.type === "SYNC_STATE") {
           applySyncedState(data.payload);
         }
       });
     });
   }
-
   function broadcastState() {
     if (mode !== "host" || guestConns.size === 0) return;
     const payload = {
@@ -1496,7 +1523,7 @@ const OnlineNet = (() => {
       die1: die1El.textContent,
       die2: die2El.textContent,
       rollText: rollTotalEl.textContent,
-      logText: statusLog.textContent,
+      logText: statusLog.textContent
     };
     guestConns.forEach((conn) => {
       if (conn.open) conn.send({ type: "SYNC_STATE", payload });
@@ -1519,7 +1546,7 @@ const OnlineNet = (() => {
       hexes: p.hexes,
       vertices: p.vertices,
       edges: p.edges,
-      harbors: p.harbors,
+      harbors: p.harbors
     });
     die1El.textContent = p.die1;
     die2El.textContent = p.die2;
@@ -1534,8 +1561,7 @@ const OnlineNet = (() => {
 
   function enforceGuestSeatLock() {
     if (mode !== "guest") return;
-    const isMyTurn = state.currentPlayer === mySeat;
-    if (!isMyTurn) {
+    if (state.currentPlayer !== mySeat) {
       rollBtn.disabled = true;
       endTurnBtn.disabled = true;
       btnRoad.disabled = true;
@@ -1571,7 +1597,27 @@ const OnlineNet = (() => {
     return false;
   }
 
-  // Hook UI events
+  boardCanvas.addEventListener("click", (e) => {
+    if (mode !== "guest") return;
+    const vIdx = Array.from(boardCanvas.querySelectorAll(".vertex-slot")).indexOf(e.target);
+    if (vIdx !== -1 && e.target.classList.contains("valid-spot")) {
+      e.stopImmediatePropagation();
+      sendGuestAction("VERTEX", { id: vIdx });
+      return;
+    }
+    const eIdx = Array.from(boardCanvas.querySelectorAll(".edge-slot")).indexOf(e.target);
+    if (eIdx !== -1 && e.target.classList.contains("valid-spot")) {
+      e.stopImmediatePropagation();
+      sendGuestAction("EDGE", { id: eIdx });
+      return;
+    }
+    const hexEl = e.target.closest(".robber-target");
+    if (hexEl) {
+      e.stopImmediatePropagation();
+      sendGuestAction("ROBBER", { id: Number(hexEl.dataset.hexId) });
+    }
+  }, true);
+
   tabOffline.addEventListener("click", () => setTab("offline"));
   tabHost.addEventListener("click", () => setTab("host"));
   tabJoin.addEventListener("click", () => setTab("join"));
@@ -1584,35 +1630,33 @@ const OnlineNet = (() => {
     }
   });
 
-  // Intercept guest clicks to forward to Host
-  rollBtn.addEventListener(
-    "click",
-    (e) => {
-      if (sendGuestAction("ROLL")) e.stopImmediatePropagation();
-      else setTimeout(broadcastState, 80);
-    },
-    true,
-  );
+  rollBtn.addEventListener("click", (e) => {
+    if (sendGuestAction("ROLL")) e.stopImmediatePropagation();
+    else setTimeout(broadcastState, 80);
+  }, true);
 
-  endTurnBtn.addEventListener(
-    "click",
-    (e) => {
-      if (sendGuestAction("END_TURN")) e.stopImmediatePropagation();
-      else setTimeout(broadcastState, 80);
-    },
-    true,
-  );
+  endTurnBtn.addEventListener("click", (e) => {
+    if (sendGuestAction("END_TURN")) e.stopImmediatePropagation();
+    else setTimeout(broadcastState, 80);
+  }, true);
 
-  btnBuyDev.addEventListener(
-    "click",
-    (e) => {
-      if (sendGuestAction("BUY_DEV")) e.stopImmediatePropagation();
-      else setTimeout(broadcastState, 80);
-    },
-    true,
-  );
+  btnRoad.addEventListener("click", (e) => {
+    if (sendGuestAction("BUILD_MODE", { mode: "road" })) e.stopImmediatePropagation();
+  }, true);
 
-  // Sync Host state whenever board re-renders
+  btnSettlement.addEventListener("click", (e) => {
+    if (sendGuestAction("BUILD_MODE", { mode: "settlement" })) e.stopImmediatePropagation();
+  }, true);
+
+  btnCity.addEventListener("click", (e) => {
+    if (sendGuestAction("BUILD_MODE", { mode: "city" })) e.stopImmediatePropagation();
+  }, true);
+
+  btnBuyDev.addEventListener("click", (e) => {
+    if (sendGuestAction("BUY_DEV")) e.stopImmediatePropagation();
+    else setTimeout(broadcastState, 80);
+  }, true);
+
   const boardObserver = new MutationObserver(() => {
     ViewportScaler.fit();
     if (mode === "host" && state.phase !== "LOBBY") broadcastState();
@@ -1620,8 +1664,6 @@ const OnlineNet = (() => {
   });
   boardObserver.observe(boardCanvas, { childList: true });
 
-  // Fit board immediately on load
   setTimeout(ViewportScaler.fit, 100);
-
   return { getMode: () => mode, getMySeat: () => mySeat };
 })();
