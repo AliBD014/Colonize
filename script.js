@@ -1372,6 +1372,7 @@ const OnlineNet = (() => {
   let peer = null;
   let hostConn = null;
   const guestConns = new Map();
+  const readySeats = new Set(new Array(1));
   let mySeat = 1;
   let roomCode = "";
 
@@ -1393,6 +1394,7 @@ const OnlineNet = (() => {
   const hostRoomBox = document.getElementById("host-room-box");
   const codeDisplay = document.getElementById("generated-room-code");
   const peersList = document.getElementById("connected-peers-list");
+  const startBtn = document.getElementById("start-match-btn");
 
   function setTab(newMode) {
     mode = newMode;
@@ -1404,7 +1406,47 @@ const OnlineNet = (() => {
     panelJoin.classList.toggle("hidden", newMode !== "join");
     hostRoomBox.classList.toggle("hidden", newMode !== "host");
 
-    if (newMode === "host" && !peer) initHostPeer();
+    if (newMode === "offline") {
+      startBtn.disabled = false;
+      startBtn.textContent = "Start Match";
+    } else if (newMode === "host") {
+      updateHostLobbyUI();
+      if (!peer) initHostPeer();
+    }
+  }
+
+  function updateHostLobbyUI() {
+    if (mode !== "host") return;
+    const connectedCount = guestConns.size;
+    let allReady = connectedCount > 0;
+    const statusParts = new Array("P1: Ready");
+
+    for (const seat of guestConns.keys()) {
+      const isRdy = readySeats.has(seat);
+      if (!isRdy) allReady = false;
+      statusParts.push(`P${seat}: ${isRdy ? "Ready ✅" : "Not Ready ⏳"}`);
+    }
+
+    peersList.textContent = connectedCount === 0
+      ? "Waiting for at least 1 friend to join..."
+      : statusParts.join(" | ");
+
+    startBtn.disabled = !allReady;
+    startBtn.textContent = allReady ? "Start Online Match" : "Waiting for Players to Ready Up...";
+    broadcastLobbyStatus();
+  }
+
+  function broadcastLobbyStatus() {
+    const summary = peersList.textContent;
+    guestConns.forEach((conn, seat) => {
+      if (conn.open) {
+        conn.send({
+          type: "LOBBY_UPDATE",
+          summary,
+          isReady: readySeats.has(seat)
+        });
+      }
+    });
   }
 
   function initHostPeer() {
@@ -1420,7 +1462,7 @@ const OnlineNet = (() => {
     peer = new Peer(roomCode, PEER_CONFIG);
     peer.on("open", (id) => {
       codeDisplay.textContent = id;
-      roomPill.textContent = `ROOM: ${id} (HOST)`;
+      roomPill.textContent = `ROOM: ${id} (P1 HOST)`;
       roomPill.classList.remove("hidden");
     });
 
@@ -1430,6 +1472,11 @@ const OnlineNet = (() => {
 
     peer.on("connection", (conn) => {
       conn.on("open", () => {
+        if (state.phase !== "LOBBY") {
+          conn.send({ type: "MATCH_IN_PROGRESS" });
+          conn.close();
+          return;
+        }
         let assignedSeat = null;
         for (let s = 2; s <= 4; s++) {
           if (!guestConns.has(s)) {
@@ -1444,18 +1491,34 @@ const OnlineNet = (() => {
         }
         guestConns.set(assignedSeat, conn);
         const seatSelect = document.getElementById(`seat-${assignedSeat}`);
-        if (seatSelect) seatSelect.value = "human";
-        peersList.textContent = `Connected Guests: ${guestConns.size} (Seats: ${Array.from(guestConns.keys()).join(", ")})`;
+        if (seatSelect) {
+          seatSelect.value = "human";
+          seatSelect.disabled = true;
+        }
         conn.send({ type: "ASSIGN_SEAT", seat: assignedSeat, roomCode });
-        if (state.phase !== "LOBBY") broadcastState();
+        updateHostLobbyUI();
       });
 
-      conn.on("data", (msg) => handleGuestAction(msg));
+      conn.on("data", (msg) => {
+        if (msg.type === "TOGGLE_READY" && guestConns.has(msg.seat)) {
+          if (readySeats.has(msg.seat)) readySeats.delete(msg.seat);
+          else readySeats.add(msg.seat);
+          updateHostLobbyUI();
+        } else {
+          handleGuestAction(msg);
+        }
+      });
+
       conn.on("close", () => {
         for (const [s, c] of guestConns.entries()) {
-          if (c === conn) guestConns.delete(s);
+          if (c === conn) {
+            guestConns.delete(s);
+            readySeats.delete(s);
+            const seatSelect = document.getElementById(`seat-${s}`);
+            if (seatSelect) seatSelect.disabled = false;
+          }
         }
-        peersList.textContent = `Connected Guests: ${guestConns.size}`;
+        updateHostLobbyUI();
       });
     });
   }
@@ -1464,6 +1527,7 @@ const OnlineNet = (() => {
     const rawCode = document.getElementById("join-code-input").value.trim().toUpperCase();
     const inputCode = rawCode.startsWith("COL-") ? rawCode : `COL-${rawCode}`;
     const msgEl = document.getElementById("join-status-msg");
+    const connectBtn = document.getElementById("connect-room-btn");
 
     if (inputCode.length < 8) {
       msgEl.textContent = "Enter the 4-digit Room Code (e.g. COL-4821).";
@@ -1475,32 +1539,62 @@ const OnlineNet = (() => {
       return;
     }
 
-    msgEl.textContent = `Connecting to ${inputCode}...`;
+    connectBtn.disabled = true;
+    msgEl.textContent = `Searching for ${inputCode}...`;
     if (peer) peer.destroy();
     peer = new Peer(PEER_CONFIG);
 
     peer.on("error", (err) => {
-      msgEl.textContent = `Connection failed (${err.type}). Check code and keep Host tab open.`;
+      connectBtn.disabled = false;
+      msgEl.textContent = err.type === "peer-unavailable"
+        ? `Room ${inputCode} does not exist! Ask Host to open Host Online first.`
+        : `Connection failed (${err.type}).`;
     });
 
     peer.on("open", () => {
       hostConn = peer.connect(inputCode, { reliable: true });
-      hostConn.on("open", () => {
-        msgEl.textContent = "Connected! Waiting for Host seat assignment...";
-      });
       hostConn.on("data", (data) => {
         if (data.type === "ROOM_FULL") {
           msgEl.textContent = "Room is full (4/4 players).";
+          connectBtn.disabled = false;
+        } else if (data.type === "MATCH_IN_PROGRESS") {
+          msgEl.textContent = "Match already started in that room.";
+          connectBtn.disabled = false;
         } else if (data.type === "ASSIGN_SEAT") {
           mySeat = data.seat;
           roomCode = data.roomCode;
-          roomPill.textContent = `ROOM: ${roomCode} (P${mySeat})`;
+          roomPill.textContent = `ROOM: ${roomCode} (YOU: P${mySeat})`;
           roomPill.classList.remove("hidden");
-          msgEl.textContent = `Joined as Player ${mySeat}! Waiting for Host to click Start Match...`;
+          connectBtn.classList.add("hidden");
+          renderGuestReadyBox(msgEl);
+        } else if (data.type === "LOBBY_UPDATE") {
+          const lobbyText = document.getElementById("guest-lobby-summary");
+          const rdyBtn = document.getElementById("guest-ready-btn");
+          if (lobbyText) lobbyText.textContent = data.summary;
+          if (rdyBtn) {
+            rdyBtn.textContent = data.isReady ? "✅ Ready! (Waiting for Host)" : "Click to Ready Up";
+            rdyBtn.classList.toggle("secondary", data.isReady);
+            rdyBtn.classList.toggle("primary", !data.isReady);
+          }
         } else if (data.type === "SYNC_STATE") {
           applySyncedState(data.payload);
         }
       });
+    });
+  }
+
+  function renderGuestReadyBox(container) {
+    container.innerHTML = `
+      <div style="margin-top:8px;padding:10px;background:rgba(224,179,84,0.12);border:1px solid var(--gold-accent);border-radius:8px;">
+        <div style="font-weight:900;color:var(--gold-accent);margin-bottom:4px;">Seated as Player ${mySeat}</div>
+        <div id="guest-lobby-summary" style="font-size:0.75rem;color:#d6c3a5;margin-bottom:8px;">Syncing lobby...</div>
+        <button class="btn primary" id="guest-ready-btn" style="width:100%;padding:10px;">Click to Ready Up</button>
+      </div>
+    `;
+    document.getElementById("guest-ready-btn").addEventListener("click", () => {
+      if (hostConn && hostConn.open) {
+        hostConn.send({ type: "TOGGLE_READY", seat: mySeat });
+      }
     });
   }
   function broadcastState() {
@@ -1555,13 +1649,27 @@ const OnlineNet = (() => {
 
     updateUI();
     renderBoard();
-    enforceGuestSeatLock();
+    enforceSeatIsolation();
     ViewportScaler.fit();
   }
 
-  function enforceGuestSeatLock() {
-    if (mode !== "guest") return;
-    if (state.currentPlayer !== mySeat) {
+  // Ensures every online device only ever views its own hand and only acts on its own turn
+  function enforceSeatIsolation() {
+    if (mode === "offline" || state.phase === "LOBBY" || state.phase === "GAME_OVER") return;
+
+    const myPlayer = state.players[mySeat];
+    if (myPlayer) {
+      RESOURCE_TYPES.forEach((r) => {
+        document.getElementById(`qty-${r}`).textContent = myPlayer.res[r];
+      });
+      document.getElementById("dev-count").textContent = myPlayer.devCards.length;
+    }
+
+    const isMyTurn = state.currentPlayer === mySeat;
+    if (!isMyTurn) {
+      const activeName = state.players[state.currentPlayer].name;
+      phaseBadge.textContent = `⏳ WAITING FOR ${activeName.toUpperCase()}...`;
+
       rollBtn.disabled = true;
       endTurnBtn.disabled = true;
       btnRoad.disabled = true;
@@ -1571,7 +1679,9 @@ const OnlineNet = (() => {
       btnOpenDev.disabled = true;
       btnOpenTrade.disabled = true;
       btnPlayerTrade.disabled = true;
+
       document.querySelectorAll(".valid-spot, .robber-target").forEach((el) => {
+        el.classList.remove("valid-spot", "robber-target");
         el.style.pointerEvents = "none";
       });
     }
@@ -1598,7 +1708,7 @@ const OnlineNet = (() => {
   }
 
   boardCanvas.addEventListener("click", (e) => {
-    if (mode !== "guest") return;
+    if (mode !== "guest" || state.currentPlayer !== mySeat) return;
     const vIdx = Array.from(boardCanvas.querySelectorAll(".vertex-slot")).indexOf(e.target);
     if (vIdx !== -1 && e.target.classList.contains("valid-spot")) {
       e.stopImmediatePropagation();
@@ -1632,35 +1742,41 @@ const OnlineNet = (() => {
 
   rollBtn.addEventListener("click", (e) => {
     if (sendGuestAction("ROLL")) e.stopImmediatePropagation();
-    else setTimeout(broadcastState, 80);
+    else setTimeout(() => { enforceSeatIsolation(); broadcastState(); }, 80);
   }, true);
 
   endTurnBtn.addEventListener("click", (e) => {
     if (sendGuestAction("END_TURN")) e.stopImmediatePropagation();
-    else setTimeout(broadcastState, 80);
+    else setTimeout(() => { enforceSeatIsolation(); broadcastState(); }, 80);
   }, true);
 
   btnRoad.addEventListener("click", (e) => {
     if (sendGuestAction("BUILD_MODE", { mode: "road" })) e.stopImmediatePropagation();
+    else setTimeout(enforceSeatIsolation, 40);
   }, true);
 
   btnSettlement.addEventListener("click", (e) => {
     if (sendGuestAction("BUILD_MODE", { mode: "settlement" })) e.stopImmediatePropagation();
+    else setTimeout(enforceSeatIsolation, 40);
   }, true);
 
   btnCity.addEventListener("click", (e) => {
     if (sendGuestAction("BUILD_MODE", { mode: "city" })) e.stopImmediatePropagation();
+    else setTimeout(enforceSeatIsolation, 40);
   }, true);
 
   btnBuyDev.addEventListener("click", (e) => {
     if (sendGuestAction("BUY_DEV")) e.stopImmediatePropagation();
-    else setTimeout(broadcastState, 80);
+    else setTimeout(() => { enforceSeatIsolation(); broadcastState(); }, 80);
   }, true);
 
   const boardObserver = new MutationObserver(() => {
     ViewportScaler.fit();
-    if (mode === "host" && state.phase !== "LOBBY") broadcastState();
-    if (mode === "guest") enforceGuestSeatLock();
+    if (mode === "host" && state.phase !== "LOBBY") {
+      enforceSeatIsolation();
+      broadcastState();
+    }
+    if (mode === "guest") enforceSeatIsolation();
   });
   boardObserver.observe(boardCanvas, { childList: true });
 
