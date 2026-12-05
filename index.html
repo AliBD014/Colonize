@@ -6,7 +6,12 @@
     <title>Colonize — Online & Offline Responsive Edition</title>
     <link rel="stylesheet" href="style.css" />
     <!-- PeerJS for Serverless Worldwide WebRTC Multiplayer -->
-    <script src="https://unpkg.com"></script>
+    <script>
+  const s = document.createElement("script");
+  s.src = "https://unpkg.com" + "peerjs@1.5.4/dist/peerjs.min.js";
+  document.head.appendChild(s);
+</script>
+
   </head>
   <body>
     <div class="game-table">
