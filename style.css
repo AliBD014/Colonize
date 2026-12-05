@@ -1180,3 +1180,21 @@ body {
     font-size: 1rem;
   }
 }
+/* ==========================================================================
+   TOUCH TARGET & MODAL POLISH
+   ========================================================================== */
+
+@media (hover: none) and (pointer: coarse) {
+  .vertex-slot.valid-spot {
+    width: 28px;
+    height: 28px;
+  }
+
+  .edge-slot.valid-spot {
+    height: 14px;
+  }
+}
+
+.modal-option-btn {
+  min-height: 40px;
+}
