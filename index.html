@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>Colonize — Online & Offline Responsive Edition</title>
+    <link rel="stylesheet" href="style.css" />
+    <!-- PeerJS for Serverless Worldwide WebRTC Multiplayer -->
+    <script src="https://unpkg.com"></script>
+  </head>
+  <body>
+    <div class="game-table">
+      <!-- Top Header, Room Code Badge, Timer, Mute & 4-Player Scoreboard -->
+      <header class="top-bar">
+        <div class="brand">
+          <h1>COLONIZE</h1>
+          <span class="badge" id="phase-badge">LOBBY</span>
+          <span class="room-pill hidden" id="room-pill" title="Click to copy Room Code">ROOM: —</span>
+          <div class="timer-pill" id="turn-timer">⏱️ 60s</div>
+          <button class="mute-btn" id="mute-btn" title="Toggle Sound">🔊</button>
+        </div>
+
+        <div class="scoreboard">
+          <div class="player-pill p1 active" id="pill-p1">
+            <span class="p-dot p1-bg"></span>
+            <div class="p-info">
+              <span class="p-name" id="name-p1">P1 (Red)</span>
+              <span class="p-stats" id="stats-p1">0 VP • 0🃏 • 0⚔️</span>
+            </div>
+          </div>
+          <div class="player-pill p2" id="pill-p2">
+            <span class="p-dot p2-bg"></span>
+            <div class="p-info">
+              <span class="p-name" id="name-p2">P2 (Blue)</span>
+              <span class="p-stats" id="stats-p2">0 VP • 0🃏 • 0⚔️</span>
+            </div>
+          </div>
+          <div class="player-pill p3" id="pill-p3">
+            <span class="p-dot p3-bg"></span>
+            <div class="p-info">
+              <span class="p-name" id="name-p3">P3 (Orange)</span>
+              <span class="p-stats" id="stats-p3">0 VP • 0🃏 • 0⚔️</span>
+            </div>
+          </div>
+          <div class="player-pill p4" id="pill-p4">
+            <span class="p-dot p4-bg"></span>
+            <div class="p-info">
+              <span class="p-name" id="name-p4">P4 (White)</span>
+              <span class="p-stats" id="stats-p4">0 VP • 0🃏 • 0⚔️</span>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <!-- Main Responsive Stage -->
+      <main class="board-stage" id="board-stage">
+        <div class="board-scaler" id="board-scaler">
+          <div class="ocean-border" id="ocean-border">
+            <div class="board-canvas" id="board-canvas"></div>
+          </div>
+        </div>
+
+        <aside class="build-guide">
+          <h3>Costs & Awards</h3>
+          <div class="cost-row"><span>🛣️ Road</span><span>1🌲 1🧱</span></div>
+          <div class="cost-row"><span>🏠 Settle (1VP)</span><span>1🌲 1🧱 1🐑 1🌾</span></div>
+          <div class="cost-row"><span>🏰 City (2VP)</span><span>2🌾 3⛰️</span></div>
+          <div class="cost-row"><span>📜 Dev Card</span><span>1🐑 1🌾 1⛰️</span></div>
+
+          <div class="awards-box">
+            <div class="award-item" id="award-road">🛣️ Road: <strong>None</strong></div>
+            <div class="award-item" id="award-army">⚔️ Army: <strong>None</strong></div>
+            <div class="award-item" id="active-ports">⚓ Ports: <strong>4:1 Bank</strong></div>
+          </div>
+
+          <div class="status-log" id="status-log">Select Offline or Online mode to start playing!</div>
+        </aside>
+      </main>
+
+      <!-- Bottom Responsive HUD -->
+      <footer class="hud-dock">
+        <div class="resource-rack">
+          <div class="res-card wood">
+            <span class="res-icon">🌲</span>
+            <span class="res-name">Wood</span>
+            <span class="res-qty" id="qty-wood">0</span>
+          </div>
+          <div class="res-card brick">
+            <span class="res-icon">🧱</span>
+            <span class="res-name">Brick</span>
+            <span class="res-qty" id="qty-brick">0</span>
+          </div>
+          <div class="res-card sheep">
+            <span class="res-icon">🐑</span>
+            <span class="res-name">Sheep</span>
+            <span class="res-qty" id="qty-sheep">0</span>
+          </div>
+          <div class="res-card wheat">
+            <span class="res-icon">🌾</span>
+            <span class="res-name">Wheat</span>
+            <span class="res-qty" id="qty-wheat">0</span>
+          </div>
+          <div class="res-card ore">
+            <span class="res-icon">⛰️</span>
+            <span class="res-name">Ore</span>
+            <span class="res-qty" id="qty-ore">0</span>
+          </div>
+        </div>
+
+        <div class="hud-actions-wrap">
+          <div class="build-toolbar">
+            <button class="btn build-btn" id="btn-build-road" disabled>Road</button>
+            <button class="btn build-btn" id="btn-build-settlement" disabled>Settle</button>
+            <button class="btn build-btn" id="btn-build-city" disabled>City</button>
+          </div>
+
+          <div class="build-toolbar">
+            <button class="btn dev-btn" id="btn-buy-dev" disabled>Buy Dev</button>
+            <button class="btn dev-btn" id="btn-open-dev" disabled>Cards (<span id="dev-count">0</span>)</button>
+          </div>
+
+          <div class="build-toolbar">
+            <button class="btn trade-btn" id="btn-open-trade" disabled>Bank/Port</button>
+            <button class="btn trade-btn" id="btn-player-trade" disabled>P2P Trade</button>
+          </div>
+
+          <div class="controls-panel">
+            <div class="dice-box">
+              <div class="die" id="die-1">?</div>
+              <div class="die" id="die-2">?</div>
+              <div class="roll-total" id="roll-total">Roll: —</div>
+            </div>
+
+            <div class="action-buttons">
+              <button class="btn primary" id="roll-btn" disabled>Roll</button>
+              <button class="btn secondary" id="end-turn-btn" disabled>End</button>
+            </div>
+          </div>
+        </div>
+      </footer>
+    </div>
+
+    <!-- Online / Offline Lobby & Action Modal -->
+    <div class="modal-backdrop" id="modal-backdrop">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2 id="modal-title">Colonize — Play Online or Offline</h2>
+          <button class="modal-close" id="modal-close" style="display: none">✕</button>
+        </div>
+        <div class="modal-body" id="modal-body">
+          <!-- Mode Switcher Tabs -->
+          <div class="mode-tabs">
+            <button class="tab-btn active" id="tab-offline">🏠 Offline (Local)</button>
+            <button class="tab-btn" id="tab-host">🌐 Host Online</button>
+            <button class="tab-btn" id="tab-join">🔗 Join Room</button>
+          </div>
+
+          <!-- Offline & Host Seat Configuration -->
+          <div id="panel-seats">
+            <div class="lobby-row">
+              <span>🔴 Seat 1 (Red)</span
+              ><select id="seat-1">
+                <option value="human" selected>Human (You)</option>
+                <option value="ai">AI Bot</option>
+              </select>
+            </div>
+            <div class="lobby-row">
+              <span>🔵 Seat 2 (Blue)</span
+              ><select id="seat-2">
+                <option value="ai" selected>AI Bot</option>
+                <option value="human">Human</option>
+              </select>
+            </div>
+            <div class="lobby-row">
+              <span>🟠 Seat 3 (Orange)</span
+              ><select id="seat-3">
+                <option value="ai" selected>AI Bot</option>
+                <option value="human">Human</option>
+              </select>
+            </div>
+            <div class="lobby-row">
+              <span>⚪ Seat 4 (White)</span
+              ><select id="seat-4">
+                <option value="ai" selected>AI Bot</option>
+                <option value="human">Human</option>
+              </select>
+            </div>
+            <div class="lobby-row">
+              <span>⏱️ Turn Clock</span
+              ><select id="turn-limit">
+                <option value="30">30s Blitz</option>
+                <option value="60" selected>60s Standard</option>
+                <option value="90">90s Relaxed</option>
+                <option value="0">Unlimited</option>
+              </select>
+            </div>
+            <div id="host-room-box" class="hidden" style="padding: 8px; background: rgba(224, 179, 84, 0.12); border: 1px solid var(--gold-accent); border-radius: 8px; text-align: center">
+              <div style="font-size: 0.75rem; color: #d6c3a5">Share this Room Code with friends:</div>
+              <div id="generated-room-code" style="font-size: 1.25rem; font-weight: 900; color: var(--gold-accent); letter-spacing: 2px; margin: 4px 0">Generating...</div>
+              <div id="connected-peers-list" style="font-size: 0.74rem; color: #a8e05f">Connected Guests: 0</div>
+            </div>
+            <button class="btn primary" id="start-match-btn" style="width: 100%; margin-top: 8px; padding: 12px">Start Match</button>
+          </div>
+
+          <!-- Join Online Room Panel -->
+          <div id="panel-join" class="hidden">
+            <p style="font-size: 0.8rem; color: #d6c3a5">Enter the Host's Room Code to join from any device:</p>
+            <input type="text" id="join-code-input" class="code-input" placeholder="e.g. COL-4821" />
+            <button class="btn primary" id="connect-room-btn" style="width: 100%; padding: 12px">Connect to Room</button>
+            <div id="join-status-msg" style="font-size: 0.78rem; color: #f7dc99; text-align: center"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script src="script.js"></script>
+  </body>
+</html>
