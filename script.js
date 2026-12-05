@@ -348,6 +348,7 @@ function renderBoard() {
 
     const el = document.createElement("div");
     el.className = "edge-slot";
+     el.dataset.edgeId = edge.id;
     el.style.width = `${length}px`;
     el.style.left = `${midX}px`;
     el.style.top = `${midY}px`;
@@ -367,6 +368,7 @@ function renderBoard() {
   state.vertices.forEach((v) => {
     const el = document.createElement("div");
     el.className = "vertex-slot";
+     el.className = "vertex-slot";
     el.style.left = `${v.x}px`;
     el.style.top = `${v.y}px`;
 
@@ -1687,16 +1689,26 @@ const OnlineNet = (() => {
     }
   }
 
-  function handleGuestAction(msg) {
+    function handleGuestAction(msg) {
     if (mode !== "host" || msg.seat !== state.currentPlayer) return;
+
     if (msg.action === "ROLL") rollDice();
     else if (msg.action === "END_TURN") endTurn();
     else if (msg.action === "BUILD_MODE") toggleBuildMode(msg.mode);
     else if (msg.action === "BUY_DEV") buyDevCard();
-    else if (msg.action === "VERTEX") handleVertexClick(state.vertices[msg.id]);
-    else if (msg.action === "EDGE") handleEdgeClick(state.edges[msg.id]);
-    else if (msg.action === "ROBBER") handleRobberMove(state.hexes[msg.id]);
-    broadcastState();
+    else if (msg.action === "VERTEX" && state.vertices[msg.id]) handleVertexClick(state.vertices[msg.id]);
+    else if (msg.action === "EDGE" && state.edges[msg.id]) handleEdgeClick(state.edges[msg.id]);
+    else if (msg.action === "ROBBER" && state.hexes[msg.id]) handleRobberMove(state.hexes[msg.id]);
+    else if (msg.action === "BANK_TRADE") window.executeBankTrade(msg.giveRes, msg.getRes, msg.rate);
+    else if (msg.action === "PLAY_DEV") playDevCard(msg.idx);
+    else if (msg.action === "STEAL") window.executeSteal(msg.victimId);
+    else if (msg.action === "YOP") window.pickYearOfPlenty(msg.res, msg.picksLeft);
+    else if (msg.action === "MONOPOLY") window.executeMonopoly(msg.res);
+
+    setTimeout(() => {
+      enforceSeatIsolation();
+      broadcastState();
+    }, 50);
   }
 
   function sendGuestAction(action, extra = {}) {
@@ -1707,26 +1719,69 @@ const OnlineNet = (() => {
     return false;
   }
 
+  // Forward mobile touch / desktop clicks using exact dataset IDs
   boardCanvas.addEventListener("click", (e) => {
     if (mode !== "guest" || state.currentPlayer !== mySeat) return;
-    const vIdx = Array.from(boardCanvas.querySelectorAll(".vertex-slot")).indexOf(e.target);
-    if (vIdx !== -1 && e.target.classList.contains("valid-spot")) {
+
+    const vEl = e.target.closest(".vertex-slot.valid-spot");
+    if (vEl) {
       e.stopImmediatePropagation();
-      sendGuestAction("VERTEX", { id: vIdx });
+      e.preventDefault();
+      sendGuestAction("VERTEX", { id: Number(vEl.dataset.vertexId) });
       return;
     }
-    const eIdx = Array.from(boardCanvas.querySelectorAll(".edge-slot")).indexOf(e.target);
-    if (eIdx !== -1 && e.target.classList.contains("valid-spot")) {
+
+    const eEl = e.target.closest(".edge-slot.valid-spot");
+    if (eEl) {
       e.stopImmediatePropagation();
-      sendGuestAction("EDGE", { id: eIdx });
+      e.preventDefault();
+      sendGuestAction("EDGE", { id: Number(eEl.dataset.edgeId) });
       return;
     }
+
     const hexEl = e.target.closest(".robber-target");
     if (hexEl) {
       e.stopImmediatePropagation();
+      e.preventDefault();
       sendGuestAction("ROBBER", { id: Number(hexEl.dataset.hexId) });
     }
   }, true);
+
+  // Wrap modal actions so Guest modal choices forward to Host
+  const origBankTrade = window.executeBankTrade;
+  window.executeBankTrade = function (giveRes, getRes, rate) {
+    if (sendGuestAction("BANK_TRADE", { giveRes, getRes, rate })) { closeModal(); return; }
+    origBankTrade(giveRes, getRes, rate);
+    broadcastState();
+  };
+
+  const origPlayDev = window.playDevCard;
+  window.playDevCard = function (idx) {
+    if (sendGuestAction("PLAY_DEV", { idx })) { closeModal(); return; }
+    origPlayDev(idx);
+    broadcastState();
+  };
+
+  const origSteal = window.executeSteal;
+  window.executeSteal = function (victimId) {
+    if (sendGuestAction("STEAL", { victimId })) { closeModal(); return; }
+    origSteal(victimId);
+    broadcastState();
+  };
+
+  const origYOP = window.pickYearOfPlenty;
+  window.pickYearOfPlenty = function (res, picksLeft) {
+    if (sendGuestAction("YOP", { res, picksLeft })) { if (picksLeft <= 1) closeModal(); return; }
+    origYOP(res, picksLeft);
+    broadcastState();
+  };
+
+  const origMonopoly = window.executeMonopoly;
+  window.executeMonopoly = function (res) {
+    if (sendGuestAction("MONOPOLY", { res })) { closeModal(); return; }
+    origMonopoly(res);
+    broadcastState();
+  };
 
   tabOffline.addEventListener("click", () => setTab("offline"));
   tabHost.addEventListener("click", () => setTab("host"));
@@ -1783,3 +1838,4 @@ const OnlineNet = (() => {
   setTimeout(ViewportScaler.fit, 100);
   return { getMode: () => mode, getMySeat: () => mySeat };
 })();
+
